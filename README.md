@@ -161,10 +161,23 @@ ont-basecalling/
 - **[Nextflow](https://www.nextflow.io/docs/latest/install.html)** - for workflow execution
 - **[Python](https://www.python.org/)** - for CDK development
 
+### AWS Credentials
+
+Active AWS credentials are required before running any CDK commands (`cdk synth`, `cdk deploy`).
+The CDK app makes live AWS API calls at synth time to resolve the AWS account ID and to check
+GPU instance type availability in the target region. Without valid credentials, `cdk synth` will
+fail with `botocore.exceptions.NoCredentialsError`.
+
+Verify your credentials are active before proceeding:
+
+```bash
+aws sts get-caller-identity
+```
+
 ### AWS Permissions
 
 Your AWS credentials need permissions for:
-- Ammazon EC2 (VPC, Security Groups, Launch Templates)
+- Amazon EC2 (VPC, Security Groups, Launch Templates)
 - AWS Batch (Compute Environments, Job Queues)
 - Amazon ECR (Repository management, image push/pull)
 - Amazon S3 (Bucket operations, object access)
@@ -355,13 +368,76 @@ include instance time consumed for data staging and unstaging.
 | p4d.24xlarge  |              6.94 x 10<sup>8</sup> |                                           2 |                    00:19:55 |                         14.40 |                        0.14 |                                 13.94 |
 | p5.48xlarge   |              1.14 x 10<sup>9</sup> |                                           1 |                    00:29:16 |                         26.85 |                        0.27 |                                 25.98 |
 
-## Security
+## Cleanup
 
-See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
+To avoid ongoing charges, remove all resources created by this solution when they are no longer needed.
 
-## License
+### 1. Delete S3 Data (Optional)
 
-This library is licensed under the MIT-0 License. See the LICENSE file.
+If you loaded test data or ran basecalling workflows, you may want to verify the data in the S3 bucket
+before destroying the stack. The CDK stack is configured to automatically delete the S3 buckets and their
+contents on stack deletion, so no manual cleanup is required. However, if you want to inspect or
+selectively preserve data first:
+
+```bash
+# List bucket contents
+aws s3 ls s3://ont-basecalling-${AWS_REGION}-${AWS_ACCOUNT_ID}/ --recursive --summarize
+
+# Optional: Download results you want to keep before destroying the stack
+aws s3 cp s3://ont-basecalling-${AWS_REGION}-${AWS_ACCOUNT_ID}/nextflow/output/ ./local-output/ --recursive
+```
+
+### 2. Clean Up Nextflow Work Directory (Optional)
+
+If you want to remove intermediate Nextflow files before destroying the stack:
+
+```bash
+nextflow clean -f
+```
+
+### 3. Destroy the CDK Stack
+
+```bash
+cd cdk
+
+# Activate virtualenv if not already active
+source .venv/bin/activate
+
+# Destroy all resources (S3 buckets and their contents are deleted automatically)
+cdk destroy
+```
+
+This removes all AWS resources created by the stack, including:
+- VPC, subnets, and security groups
+- AWS Batch compute environments and job queues
+- Amazon ECR repositories and Docker images
+- Amazon S3 buckets and all stored objects
+- Lambda functions and IAM roles
+- CloudTrail trail and CloudWatch log groups
+- SSM parameters
+- Budget alerts (if configured)
+
+### 4. Remove the CDK Bootstrap Stack (Optional)
+
+If this was the only CDK application in the account/region and you no longer need CDK bootstrapping:
+
+```bash
+aws cloudformation delete-stack --stack-name CDKToolkit
+```
+
+## Security Considerations
+
+- All compute instances run in private subnets
+- Amazon ECR repositories use image scanning
+- Amazon S3 buckets enforce SSL and block public access
+- Amazon IAM roles follow least-privilege principles
+- Amazon EC2 VPC Flow Logs enabled for network monitoring
+
+## Support and Contributing
+
+- Report issues via GitHub Issues
+- Follow AWS best practices for security and cost optimization
+- Test changes in development environments before production deployment
 
 ## Disclaimers
 

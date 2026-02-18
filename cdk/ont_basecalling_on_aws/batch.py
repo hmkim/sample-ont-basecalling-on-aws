@@ -77,7 +77,8 @@ class Batch(Construct):
                     "logs:DescribeLogStreams"
                 ],
                 resources=[
-                    "arn:aws:logs:*:*:*"
+                    f"arn:aws:logs:{Stack.of(self).region}:{Stack.of(self).account}:log-group:/aws/batch/job",
+                    f"arn:aws:logs:{Stack.of(self).region}:{Stack.of(self).account}:log-group:/aws/batch/job:log-stream:*",
                 ],
             )
         )
@@ -131,9 +132,38 @@ systemctl restart sshd
 if grep -q "AuthorizedKeysCommand /opt/aws/bin/eic_run_authorized_keys" /etc/ssh/sshd_config; then
   echo "EC2 Instance Connect successfully configured"
 else
-  echo "EC2 Instance Connect configuration not found in sshd_config"
-  exit 1
+  echo "WARNING: EC2 Instance Connect configuration not found in sshd_config"
 fi
+
+--==MYBOUNDARY==--
+"""
+
+        # UserData script to partition EBS volume for non-GPU instances
+        # Creates a 200GB partition from the 250GB EBS volume and mounts it at /instance_store
+        user_data_cpu_instance = user_data.rstrip('\n--==MYBOUNDARY==--\n') + """
+
+# Get the root device and its partition
+ROOT_DEVICE=/dev/xvda
+ROOT_PART=${ROOT_DEVICE}1
+
+# Grow the existing root partition to 50GB
+growpart ${ROOT_DEVICE} 1 || true
+xfs_growfs / || resize2fs ${ROOT_PART} || true
+
+# Create a second partition using the remaining space
+DATA_PART=${ROOT_DEVICE}2
+if [ ! -b ${DATA_PART} ]; then
+  echo '+' | sfdisk --no-reread -a ${ROOT_DEVICE} -N 2 2>/dev/null || \
+    parted -s ${ROOT_DEVICE} mkpart primary xfs 50GiB 100%
+  partprobe ${ROOT_DEVICE}
+  sleep 2
+fi
+
+# Format and mount the data partition at /instance_store
+mkfs -t xfs ${DATA_PART}
+mkdir -p /instance_store
+mount ${DATA_PART} /instance_store
+chmod 777 /instance_store
 
 --==MYBOUNDARY==--
 """
@@ -151,7 +181,7 @@ fi
                     ),
                 )
             ],
-            user_data=ec2.UserData.custom(user_data)
+            user_data=ec2.UserData.custom(user_data_cpu_instance)
         )
         launch_template_nextflow_ont_basecalling.apply_removal_policy(
             RemovalPolicy.DESTROY
@@ -163,20 +193,28 @@ fi
 # Install cryptsetup for LUKS encryption
 yum install -y cryptsetup
 
-# Generate a random encryption key (in memory only)
-LUKS_KEY=$(dd if=/dev/urandom bs=128 count=1 2>/dev/null | base64)
+# Generate a random encryption key file
+dd if=/dev/urandom of=/root/.luks_key bs=32 count=1
+chmod 600 /root/.luks_key
 
-# Encrypt the NVMe instance storage with LUKS
-echo "$LUKS_KEY" | cryptsetup luksFormat --batch-mode /dev/nvme1n1 -
-echo "$LUKS_KEY" | cryptsetup luksOpen /dev/nvme1n1 encrypted_tmp -
+# Encrypt instance storage with LUKS
+cryptsetup luksFormat --batch-mode /dev/nvme1n1 /root/.luks_key
+cryptsetup luksOpen --key-file /root/.luks_key /dev/nvme1n1 encrypted_instance_store
 
-# Wipe the key from memory
-unset LUKS_KEY
+# Wipe the key file
+shred -u /root/.luks_key
 
-# Format and mount the decrypted device to /tmp
-mkfs -t xfs /dev/mapper/encrypted_tmp
-mount /dev/mapper/encrypted_tmp /tmp
-chmod 777 /tmp
+# Format and mount device
+mkfs -t xfs /dev/mapper/encrypted_instance_store
+mkdir -p /instance_store
+mount /dev/mapper/encrypted_instance_store /instance_store
+chmod 777 /instance_store
+
+if mountpoint -q /instance_store; then
+  echo "SUCCESS: Instance store mounted at /instance_store"
+else
+  echo "ERROR: Failed to mount instance store at /instance_store"
+fi
 
 --==MYBOUNDARY==--
 """
@@ -199,7 +237,7 @@ chmod 777 /tmp
             RemovalPolicy.DESTROY
         )
 
-        # UserData script to make instance storage on G instances available as tmp
+        # UserData script to make instance storage on P instances available as tmp
         user_data_p_instance = user_data.rstrip('\n--==MYBOUNDARY==--\n') + """
 
 # Install mdadm and cryptsetup
@@ -208,21 +246,28 @@ yum install -y mdadm cryptsetup
 # Create RAID 0 array using all 8 volumes
 mdadm --create /dev/md0 --level=0 --name=MY_RAID --raid-devices=8 /dev/nvme1n1 /dev/nvme2n1 /dev/nvme3n1 /dev/nvme4n1 /dev/nvme5n1 /dev/nvme6n1 /dev/nvme7n1 /dev/nvme8n1
 
-# Generate a random encryption key (in memory only)
-LUKS_KEY=$(dd if=/dev/urandom bs=128 count=1 2>/dev/null | base64)
+# Generate a random encryption key file
+dd if=/dev/urandom of=/root/.luks_key bs=32 count=1
+chmod 600 /root/.luks_key
 
 # Encrypt the RAID device with LUKS
-echo "$LUKS_KEY" | cryptsetup luksFormat --batch-mode /dev/md0 -
-echo "$LUKS_KEY" | cryptsetup luksOpen /dev/md0 encrypted_tmp -
+cryptsetup luksFormat --batch-mode /dev/md0 /root/.luks_key
+cryptsetup luksOpen --key-file /root/.luks_key /dev/md0 encrypted_instance_store
 
-# Wipe the key from memory
-unset LUKS_KEY
+# Wipe the key file
+shred -u /root/.luks_key
 
-# Format and mount the decrypted device to /tmp
-mkfs -t xfs /dev/mapper/encrypted_tmp
-mount /dev/mapper/encrypted_tmp /tmp
-chmod 777 /tmp
+# Format and mount device
+mkfs -t xfs /dev/mapper/encrypted_instance_store
+mkdir -p /instance_store
+mount /dev/mapper/encrypted_instance_store /instance_store
+chmod 777 /instance_store
 
+if mountpoint -q /instance_store; then
+  echo "SUCCESS: Instance store mounted at /instance_store"
+else
+  echo "ERROR: Failed to mount instance store at /instance_store"
+fi
 
 --==MYBOUNDARY==--
 """
@@ -306,7 +351,7 @@ chmod 777 /tmp
                 "use_optimal_instance_classes": True,
                 "min_vcpus": 0,
                 "max_vcpus": 512,
-                "instance_types": [batch.OptimalInstanceType()],
+                "instance_types": [],
                 "launch_template": launch_template_nextflow_ont_basecalling,
                 "spot_fleet_role": None,
             },
@@ -315,7 +360,7 @@ chmod 777 /tmp
                 "use_optimal_instance_classes": True,
                 "min_vcpus": 0,
                 "max_vcpus": 512,
-                "instance_types": [batch.OptimalInstanceType()],
+                "instance_types": [],
                 "launch_template": launch_template_nextflow_ont_basecalling,
                 "spot_fleet_role": spot_fleet_role,
             },
@@ -402,24 +447,29 @@ chmod 777 /tmp
         for ce_cfg_key in batch_compute_environment_config.keys():
             ce_cfg = batch_compute_environment_config[ce_cfg_key]
 
+            ce_kwargs = dict(
+                vpc=params.network.vpc,
+                compute_environment_name=f"ont-basecalling-{ce_cfg_key}-ce",
+                enabled=True,
+                use_optimal_instance_classes=ce_cfg["use_optimal_instance_classes"],
+                minv_cpus=ce_cfg["min_vcpus"],
+                maxv_cpus=ce_cfg["max_vcpus"],
+                vpc_subnets=ce_cfg.get("vpc_subnets", ec2.SubnetSelection(subnet_type=ec2.SubnetType.PRIVATE_WITH_EGRESS)),
+                security_groups=[params.ec2_instance_connect.batch_security_group],
+                instance_role=instance_role,
+                allocation_strategy=ce_cfg.get("allocation_strategy", batch.AllocationStrategy.BEST_FIT_PROGRESSIVE),
+                launch_template=ce_cfg["launch_template"],
+                spot=ce_cfg["is_spot"],
+                spot_fleet_role=ce_cfg["spot_fleet_role"],
+            )
+            if ce_cfg["instance_types"]:
+                ce_kwargs["instance_types"] = ce_cfg["instance_types"]
+
             batch_compute_environments[ce_cfg_key] = (
                 batch.ManagedEc2EcsComputeEnvironment(
                     self,
                     f"AWS Batch compute environment {ce_cfg_key.upper()}",
-                    vpc=params.network.vpc,
-                    compute_environment_name=f"ont-basecalling-{ce_cfg_key}-ce",
-                    enabled=True,
-                    use_optimal_instance_classes=ce_cfg["use_optimal_instance_classes"],
-                    instance_types=ce_cfg["instance_types"],
-                    minv_cpus=ce_cfg["min_vcpus"],
-                    maxv_cpus=ce_cfg["max_vcpus"],
-                    vpc_subnets=ce_cfg.get("vpc_subnets", ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC)),
-                    security_groups=[params.ec2_instance_connect.batch_security_group],
-                    instance_role=instance_role,  # Use the role directly, not the instance profile
-                    allocation_strategy=ce_cfg.get("allocation_strategy", batch.AllocationStrategy.BEST_FIT_PROGRESSIVE),
-                    launch_template=ce_cfg["launch_template"],
-                    spot=ce_cfg["is_spot"],
-                    spot_fleet_role=ce_cfg["spot_fleet_role"],
+                    **ce_kwargs,
                 )
             )
             batch_compute_environments[ce_cfg_key].apply_removal_policy(

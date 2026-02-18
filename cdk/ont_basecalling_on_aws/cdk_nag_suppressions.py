@@ -118,39 +118,6 @@ def suppress_wildcard_permissions(stack: Stack) -> None:
         ],
     )
 
-    # Add suppressions for S3 Batch Operations Role wildcard permissions
-    NagSuppressions.add_resource_suppressions_by_path(
-        stack,
-        [
-            "/ONTBasecallingOnAWS/Storage/S3 Batch Operations Role/DefaultPolicy/Resource",
-        ],
-        [
-            {
-                "id": "AwsSolutions-IAM5",
-                "reason": "S3 wildcard permissions are necessary for S3 Batch Operations to copy files from the "
-                "ONT open data bucket to the destination bucket. The wildcards are scoped to specific buckets "
-                "and prefixes: ont-open-data/* (source), ont-basecalling bucket/* (destination), and specific "
-                "prefixes for manifests and reports. This is the standard pattern for S3 Batch Operations jobs.",
-            }
-        ],
-    )
-
-    # Add suppressions for Lambda execution role wildcard permissions
-    NagSuppressions.add_resource_suppressions_by_path(
-        stack,
-        [
-            "/ONTBasecallingOnAWS/Storage/LambdaExecutionRole/Resource",
-        ],
-        [
-            {
-                "id": "AwsSolutions-IAM5",
-                "reason": "Lambda requires wildcard permissions for CloudWatch log streams and S3 object access. "
-                "The CloudWatch permissions are scoped to the specific Lambda function's log group. "
-                "The S3 permissions are scoped to specific buckets and prefixes for the ONT data copying operation.",
-            }
-        ],
-    )
-
 
 def suppress_cloudtrail_log_bucket(stack: Stack) -> None:
     """
