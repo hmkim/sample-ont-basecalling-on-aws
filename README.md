@@ -1,4 +1,4 @@
-# Cost-effective and Scalable Oxford Nanopore Technology Basecalling on AWS
+# Cost-effective and Scalable Oxford Nanopore Technologies Basecalling on AWS
 
 This repository provides an example implementation for cost-effective and scalable
 [Oxford Nanopore Technologies](https://nanoporetech.com/) (ONT) basecalling with
