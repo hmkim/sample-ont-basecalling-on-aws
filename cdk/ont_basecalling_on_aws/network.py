@@ -14,7 +14,7 @@ class Network(Construct):
             self,
             "VPC",
             ip_addresses=ec2.IpAddresses.cidr("10.0.0.0/16"),
-            max_azs=99,  # use all AZs, default is 3
+            max_azs=3,
             nat_gateways=1,
             subnet_configuration=[
                 ec2.SubnetConfiguration(

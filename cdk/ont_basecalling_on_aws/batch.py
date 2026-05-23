@@ -370,6 +370,7 @@ fi
             "g4": "g4dn.xlarge",
             "g5": "g5.xlarge",
             "g6": "g6e.xlarge",
+            "g7": "g7e.2xlarge",
         }
 
         for instance_key, instance_type in gpu_g_instances.items():

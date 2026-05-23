@@ -21,7 +21,8 @@ def getInstanceCount() {
                 params.gpu_instance_type == 'p4' ? 2 :
                 params.gpu_instance_type == 'g4' ? 184 :
                 params.gpu_instance_type == 'g5' ? 39 :
-                params.gpu_instance_type == 'g6' ? 11 : 1
+                params.gpu_instance_type == 'g6' ? 11 :
+                params.gpu_instance_type == 'g7' ? 8 : 1
     log.info "Setting GPU instance count based on gpu_instance_type parameter '${params.gpu_instance_type}': ${count}"
     return count
 }
@@ -44,7 +45,10 @@ def calculateBatchSize(file_count) {
 // MODULE: Loaded from modules/local/
 //
 include { DORADO_BASECALLING } from '../modules/local/dorado_basecalling/main'
+include { DORADO_ALIGNER    } from '../modules/local/dorado_aligner/main'
 include { FAST5_TO_POD5      } from '../modules/local/fast5_to_pod5/main'
+include { SAMTOOLS_MERGE     } from '../modules/local/samtools_merge/main'
+include { SAMBAMBA_MERGE     } from '../modules/local/sambamba_merge/main'
 
 /*
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -78,5 +82,22 @@ workflow ONTBASECALLING {
         params.model,
         params.merge_output
     )
+
+    if (params.run_aligner) {
+        ch_reference = file(params.reference, checkIfExists: true)
+
+        DORADO_ALIGNER(
+            DORADO_BASECALLING.out.bam_files.flatten(),
+            ch_reference
+        )
+
+        ch_bams_to_merge = DORADO_ALIGNER.out.aligned_bam_files.collect()
+
+        if (params.merge_tool == 'sambamba') {
+            SAMBAMBA_MERGE(ch_bams_to_merge)
+        } else {
+            SAMTOOLS_MERGE(ch_bams_to_merge)
+        }
+    }
 
 }

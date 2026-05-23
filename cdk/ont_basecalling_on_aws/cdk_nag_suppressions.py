@@ -25,6 +25,7 @@ def apply_suppressions(stack: Stack) -> None:
     suppress_access_log_bucket(stack)
     suppress_provider_lambda_runtime(stack)
     suppress_vpc_endpoint_security_groups(stack)
+    suppress_codebuild_docker(stack)
 
 
 def suppress_aws_managed_policies(stack: Stack) -> None:
@@ -38,13 +39,12 @@ def suppress_aws_managed_policies(stack: Stack) -> None:
     Args:
         stack: The CDK stack to apply suppressions to
     """
-    # Specific suppressions for individual resources if needed
     NagSuppressions.add_resource_suppressions_by_path(
         stack,
         [
             "/ONTBasecallingOnAWS/Batch/AWS Batch EC2 instance role/Resource",
             "/ONTBasecallingOnAWS/Batch/EC2 Spot fleet role/Resource",
-            "/ONTBasecallingOnAWS/Docker/ONT Basecalling Copy Image Lambda Function Provider/framework-onEvent/ServiceRole/Resource",
+            "/ONTBasecallingOnAWS/Docker/Docker Build Trigger Provider/framework-onEvent/ServiceRole/Resource",
         ],
         [
             {
@@ -58,7 +58,7 @@ def suppress_aws_managed_policies(stack: Stack) -> None:
     NagSuppressions.add_resource_suppressions_by_path(
         stack,
         [
-            "/ONTBasecallingOnAWS/Docker/ONT Basecalling Copy Image Lambda Function Provider/framework-onEvent/Resource",
+            "/ONTBasecallingOnAWS/Docker/Docker Build Trigger Provider/framework-onEvent/Resource",
         ],
         [
             {
@@ -73,35 +73,25 @@ def suppress_wildcard_permissions(stack: Stack) -> None:
     """
     Suppress warnings about wildcard permissions in IAM policies.
 
-    Justification: Some wildcard permissions are necessary for the Lambda function
-    to work properly with CloudWatch Logs. We've scoped these as tightly as possible
-    while still allowing the function to operate.
-
-    For S3 permissions, the wildcard is necessary to allow the Nextflow workflow to
-    access all objects within the S3 bucket for input and output data.
-
     Args:
         stack: The CDK stack to apply suppressions to
     """
     NagSuppressions.add_resource_suppressions_by_path(
         stack,
         [
-            "/ONTBasecallingOnAWS/Docker/Copy Docker Image Lambda Role/DefaultPolicy/Resource",
-            "/ONTBasecallingOnAWS/Docker/ONT Basecalling Copy Image Lambda Function Provider/framework-onEvent/ServiceRole/DefaultPolicy/Resource",
+            "/ONTBasecallingOnAWS/Docker/CodeBuild Trigger Lambda Role/DefaultPolicy/Resource",
+            "/ONTBasecallingOnAWS/Docker/Docker Build Trigger Provider/framework-onEvent/ServiceRole/DefaultPolicy/Resource",
         ],
         [
             {
                 "id": "AwsSolutions-IAM5",
-                "reason": "Limited wildcards are necessary for CloudWatch Logs functionality. "
-                "Lambda requires dynamic log group/stream creation with patterns that can't be known in advance. "
-                "We've restricted the scope to only the specific function's log groups using the CDK naming pattern "
-                "and only the minimum required actions (CreateLogGroup, CreateLogStream, PutLogEvents). "
-                "This follows AWS best practices for Lambda logging permissions.",
+                "reason": "Limited wildcards are necessary for CloudWatch Logs and S3 asset access. "
+                "Lambda and CodeBuild require dynamic log group/stream creation. "
+                "S3 asset access is scoped to CDK-managed asset buckets.",
             }
         ],
     )
 
-    # Add suppressions for S3 wildcard permissions in the AWS Batch EC2 instance role
     NagSuppressions.add_resource_suppressions_by_path(
         stack,
         [
@@ -112,8 +102,7 @@ def suppress_wildcard_permissions(stack: Stack) -> None:
                 "id": "AwsSolutions-IAM5",
                 "reason": "S3 wildcard permissions (s3:*) are necessary for the Nextflow workflow to access all "
                 "required operations on the S3 bucket. The resource scope is limited to only the specific "
-                "S3 bucket used for ONT basecalling data. In a production environment, these permissions "
-                "could be further restricted to specific S3 actions based on detailed access patterns.",
+                "S3 bucket used for ONT basecalling data.",
             }
         ],
     )
@@ -179,24 +168,19 @@ def suppress_provider_lambda_runtime(stack: Stack) -> None:
     """
     Suppress AwsSolutions-L1 for CDK Provider framework Lambda functions.
 
-    Justification: The Provider framework's internal Lambda function runtime is managed
-    by CDK and cannot be directly controlled. The runtime version is determined by the
-    CDK framework version in use.
-
     Args:
         stack: The CDK stack to apply suppressions to
     """
     NagSuppressions.add_resource_suppressions_by_path(
         stack,
         [
-            "/ONTBasecallingOnAWS/Docker/ONT Basecalling Copy Image Lambda Function Provider/framework-onEvent/Resource",
+            "/ONTBasecallingOnAWS/Docker/Docker Build Trigger Provider/framework-onEvent/Resource",
         ],
         [
             {
                 "id": "AwsSolutions-L1",
                 "reason": "The Provider framework's internal Lambda function runtime is managed by CDK "
-                "and cannot be directly controlled. The runtime version is determined by the "
-                "CDK framework version in use.",
+                "and cannot be directly controlled.",
             }
         ],
     )
@@ -205,10 +189,6 @@ def suppress_provider_lambda_runtime(stack: Stack) -> None:
 def suppress_vpc_endpoint_security_groups(stack: Stack) -> None:
     """
     Suppress AwsSolutions-EC23 for VPC endpoint security groups.
-
-    Justification: VPC endpoints automatically create security groups with intrinsic
-    function references that CDK Nag cannot validate at synthesis time. These security
-    groups are properly configured by AWS and follow security best practices.
 
     Args:
         stack: The CDK stack to apply suppressions to
@@ -225,6 +205,46 @@ def suppress_vpc_endpoint_security_groups(stack: Stack) -> None:
                 "id": "AwsSolutions-EC23",
                 "reason": "VPC endpoint security groups use intrinsic functions that CDK Nag cannot validate. "
                 "These security groups are automatically created by AWS and follow security best practices.",
+            }
+        ],
+    )
+
+
+def suppress_codebuild_docker(stack: Stack) -> None:
+    """
+    Suppress CDK-nag findings for the CodeBuild Docker build infrastructure.
+
+    Args:
+        stack: The CDK stack to apply suppressions to
+    """
+    NagSuppressions.add_resource_suppressions_by_path(
+        stack,
+        [
+            "/ONTBasecallingOnAWS/Docker/Docker Build Project/Resource",
+        ],
+        [
+            {
+                "id": "AwsSolutions-CB3",
+                "reason": "Privileged mode is required for Docker-in-Docker builds in CodeBuild.",
+            },
+            {
+                "id": "AwsSolutions-CB4",
+                "reason": "KMS encryption for CodeBuild is not required for this build project "
+                "as it only builds open-source Docker images with no sensitive data.",
+            },
+        ],
+    )
+
+    NagSuppressions.add_resource_suppressions_by_path(
+        stack,
+        [
+            "/ONTBasecallingOnAWS/Docker/CodeBuild Docker Build Role/DefaultPolicy/Resource",
+        ],
+        [
+            {
+                "id": "AwsSolutions-IAM5",
+                "reason": "CodeBuild role requires ecr:GetAuthorizationToken with wildcard resource "
+                "as it is a global operation. S3 asset read permissions are CDK-managed.",
             }
         ],
     )

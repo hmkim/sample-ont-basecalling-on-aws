@@ -33,8 +33,7 @@
       "default": "",
       "properties": {
         "aws_account_id": {
-          "type": "integer",
-          "default": 561938672734,
+          "type": "string",
           "description": "the AWS account the workflow will be executed in"
         },
         "aws_region": {
@@ -167,6 +166,34 @@
           "description": "the target file size for the test data POD5 files"
         }
       }
+    },
+    "alignment_merge_options": {
+      "title": "Alignment and Merge Options",
+      "type": "object",
+      "description": "",
+      "default": "",
+      "properties": {
+        "run_aligner": {
+          "type": "boolean",
+          "default": false,
+          "description": "run dorado aligner (QC sequence removal) after basecalling"
+        },
+        "reference": {
+          "type": "string",
+          "description": "path or S3 URI to reference genome FASTA or pre-built MMI index"
+        },
+        "merge_tool": {
+          "type": "string",
+          "default": "samtools",
+          "enum": ["samtools", "sambamba"],
+          "description": "tool to use for BAM merging"
+        },
+        "samtools_sambamba_version": {
+          "type": "string",
+          "default": "1.0.0",
+          "description": "version of the samtools-sambamba container"
+        }
+      }
     }
   },
   "allOf": [
@@ -184,6 +211,9 @@
     },
     {
       "$ref": "#/$defs/test_data_options"
+    },
+    {
+      "$ref": "#/$defs/alignment_merge_options"
     }
   ]
 }

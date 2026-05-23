@@ -28,3 +28,5 @@ cfn/*
 *.DS_Store
 .zshrc
 .vscode/settings.json
+.omc/
+PROGRESS_REPORT.md

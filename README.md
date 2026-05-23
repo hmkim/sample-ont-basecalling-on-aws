@@ -35,6 +35,9 @@ Key Features:
 * **S3 Intelligent-Tiering:** Amazon S3 Intelligent-Tiering storage class used by default for automatic storage cost
     optimization
 * **Fault tolerance:** Nextflow's built-in retry and resume functionality provides resilience against Spot interruptions
+* **Alignment:** Optional post-basecalling alignment with Dorado aligner producing sorted, indexed BAM files
+    ready for downstream analysis
+* **BAM merging:** Optional merging of per-batch aligned BAM files into a single output using samtools or sambamba
 * **Flexible throughput:** Dynamic scaling enabling flexible capacity adjustment to meet varying turnaround time
     requirements
 * **Monitoring:** Amazon CloudWatch integration for job monitoring and logging
@@ -48,10 +51,12 @@ The solution leverages the following AWS services and tools:
 * **[Amazon EC2](https://aws.amazon.com/ec2/):** Flexible GPU-accelerated compute ([G4](https://aws.amazon.com/ec2/instance-types/g4/),
                                                               [G5](https://aws.amazon.com/ec2/instance-types/g5/),
                                                               [G6](https://aws.amazon.com/ec2/instance-types/g6e/),
+                                                              [G7](https://aws.amazon.com/ec2/instance-types/g7e/),
                                                               [P4](https://aws.amazon.com/ec2/instance-types/p4/)
                                                           and [P5](https://aws.amazon.com/ec2/instance-types/p5/)
                   instance types)
-* **[Amazon ECR](https://aws.amazon.com/ecr/):** Container registry for storing Dorado basecaller Docker images
+* **[Amazon ECR](https://aws.amazon.com/ecr/):** Container registry for storing Docker images
+* **[AWS CodeBuild](https://aws.amazon.com/codebuild/):** Builds Docker images during CDK deployment
 * **[Amazon S3](https://aws.amazon.com/s3/):** Durable, highly available storage for input and output data
 * **[AWS CDK](https://aws.amazon.com/cdk/):** Infrastructure-as-code framework for automated deployment
 
@@ -66,9 +71,11 @@ are stored in Amazon ECR. Input and output data are stored in Amazon S3._
 
 ![ONT Basecalling Metro Map](images/ont-basecalling-metro-map.svg)
 
-_**ONT basecalling pipeline overview.** The pipeline accepts POD5 or FAST5 files as input. FAST5 are converted to POD5
-format (orange line). POD5 files are split into batches based on the number of GPU instances configured and each batch
-processed in parallel using the Dorado basecaller. The output is one or more BAM files per basecalling task.
+_**ONT basecalling pipeline overview.** The pipeline accepts POD5 or FAST5 files as input. FAST5 files are converted to
+POD5 format (orange line). POD5 files are split into batches based on the number of GPU instances configured and each
+batch processed in parallel using the Dorado basecaller. Optionally, the output BAM files are aligned to a reference
+genome using Dorado aligner, and the aligned BAM files are merged into a single output file using samtools or
+sambamba._
 
 ## Pre-configured Amazon EC2 GPU Instance Types
 
@@ -79,6 +86,7 @@ AWS Batch compute environments will be created for the following instance types 
 | g4dn.xlarge   | 1x NVIDIA T4   |     4 |          16 |              16 |
 | g5.xlarge     | 1x NVIDIA A10G |     4 |          16 |              24 |
 | g6e.xlarge    | 1x NVIDIA L40S |     4 |          32 |              48 |
+| g7e.2xlarge   | 1x NVIDIA RTX PRO Server 6000 |     8 |          64 |              96 |
 | p4d.24xlarge  | 8x NVIDIA A100 |    96 |        1152 |             320 |
 | p5.48xlarge   | 8x NVIDIA H100 |   192 |        2048 |             640 |
 
@@ -122,31 +130,40 @@ loading the test data, see the [Load Test Data](#3-load-test-data) section.
 ont-basecalling/
 ├── cdk/                            # AWS CDK infrastructure code
 │   ├── ont_basecalling_on_aws/     # CDK constructs
-│   │   ├── batch.py                # AWS Batch configuration
-│   │   ├── docker.py               # ECR repositories and image copying
-│   │   ├── network.py              # VPC, subnets, security groups
+│   │   ├── batch.py                # AWS Batch configuration (G4/G5/G6/G7/P4/P5)
+│   │   ├── cdk_nag_suppressions.py # CDK Nag security finding suppressions
+│   │   ├── docker.py               # ECR repos + CodeBuild image building
+│   │   ├── network.py              # VPC, subnets, VPC endpoints
 │   │   ├── storage.py              # S3 bucket configuration
 │   │   └── ont_basecalling_on_aws_stack.py
 │   ├── assets/                     # Lambda functions and assets
 │   └── app.py                      # CDK application entry point
 ├── docker/                         # Docker image definitions
 │   ├── dorado/                     # Dorado basecaller containers
-│   └── pod5/                       # POD5 tools containers
+│   ├── pod5/                       # POD5 tools containers
+│   └── samtools-sambamba/          # samtools + sambamba merge containers
+│       └── 1.0.0/Dockerfile
 ├── nextflow/                       # Nextflow workflow
 │   └── ontbasecalling/
-│       ├── main.nf                 # Main workflow
+│       ├── main.nf                 # Main workflow entry point
 │       ├── nextflow.config         # Workflow configuration
 │       ├── nextflow_schema.json    # Pipeline parameter specification
 │       ├── modules/local/          # Pipeline-specific modules
+│       │   ├── dorado_aligner/     # Dorado aligner process definition
 │       │   ├── dorado_basecalling/ # Dorado basecalling process definition
-│       │   ├── fast5_to_pod5/      # FAST5 to PODD5 conversion process definition
-│       │   ├── split_pod5/         # Split POD5 process definition
+│       │   ├── fast5_to_pod5/      # FAST5 to POD5 conversion process definition
+│       │   ├── sambamba_merge/     # Sambamba BAM merge process definition
+│       │   ├── samtools_merge/     # Samtools BAM merge process definition
+│       │   └── split_pod5/         # Split POD5 process definition
 │       ├── workflows/              # Main pipeline workflows
 │       │   ├── load_test_data.nf   # Test Data Processing Workflow
-│       │   ├── ontbasecalling.nf   # Basecalling Workflow
+│       │   └── ontbasecalling.nf   # Basecalling + Alignment + Merge Workflow
 │       └── conf/                   # Configuration profiles
 │           ├── base.config         # Basic pipeline configurations
 │           └── modules.config      # Module-specific configurations
+├── scripts/                        # Utility scripts
+│   ├── estimate_gpu_costs.py       # GPU instance cost comparison tool
+│   └── test_sambamba_s3_streaming.sh # S3 streaming BAM merge validation
 └── images/                         # Documentation images
 ```
 
@@ -157,7 +174,8 @@ ont-basecalling/
 - **[AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)** - configured with
     appropriate permissions
 - **[AWS CDK](https://docs.aws.amazon.com/cdk/v2/guide/getting-started.html)** - for infrastructure deployment
-- **[Docker](https://www.docker.com/get-started/)** - for image building
+- **[Docker](https://www.docker.com/get-started/)** - for local development (images are built via AWS CodeBuild during
+    CDK deployment)
 - **[Nextflow](https://www.nextflow.io/docs/latest/install.html)** - for workflow execution
 - **[Python](https://www.python.org/)** - for CDK development
 
@@ -183,6 +201,7 @@ Your AWS credentials need permissions for:
 - Amazon S3 (Bucket operations, object access)
 - Amazon IAM (Role and policy management)
 - Amazon CloudWatch (Logging and monitoring)
+- AWS CodeBuild (Docker image builds during deployment)
 - AWS Lambda (Custom resource functions)
 
 ## Quick Start
@@ -216,6 +235,7 @@ pip install --upgrade pip
 pip install -r requirements.txt
 
 # Deploy the CDK stack with Dorado 1.3.0
+# Docker images are built automatically via AWS CodeBuild during deployment
 cdk bootstrap  # First time only
 cdk deploy
 
@@ -274,6 +294,7 @@ nextflow main.nf --help
 | `--container_registry` | string | The Docker container registry        | `<aws_account_id>.dkr.ecr.<aws_region>.amazonaws.com` |
 | `--dorado_version`     | string | The version of the Dorado basecaller | `1.3.0`                                               |
 | `--pod5_version`       | string | The version of the Pod5 tool         | `0.3.35`                                              |
+| `--samtools_sambamba_version` | string | The version of the samtools-sambamba tool | `1.0.0`                                      |
 
 ### Input/Output Options
 
@@ -294,6 +315,15 @@ nextflow main.nf --help
 | `--gpu_instance_type`  | string  | The Amazon EC2 GPU instance type used for basecalling                                                                                                                             | `g5`                                 |
 | `--gpu_instance_count` | integer | The number of GPU instances used to parallelise basecalling; if set to -1 the number of GPU instances will be set automatically to match the throughput of a p5.48xlarge instance | `-1`                                 |
 | `--merge_output`       | boolean | Create a single BAM file per basecalling task                                                                                                                                     | `true`                               |
+
+### Alignment and Merge Options
+
+| Option                        | Type    | Description                                                                   | Default    |
+| ----------------------------- | ------- | ----------------------------------------------------------------------------- | ---------- |
+| `--run_aligner`               | boolean | Run Dorado aligner after basecalling to produce aligned, sorted BAM files     | `false`    |
+| `--reference`                 | string  | Path or S3 URI to reference genome FASTA (auto-staged to compute instances)   | -          |
+| `--merge_tool`                | string  | Tool for BAM merging: `samtools` (supports unsorted) or `sambamba` (sorted only) | `samtools` |
+| `--samtools_sambamba_version` | string  | Version of the samtools-sambamba container image                              | `1.0.0`    |
 
 ### Test Data Options
 
@@ -351,6 +381,31 @@ nextflow run main.nf -profile awsbatch \
 nextflow run main.nf -profile awsbatch --use_spot=true
 ```
 
+### With Alignment and Merge
+
+```bash
+# Run basecalling + alignment + merge (samtools, default)
+nextflow run main.nf -profile awsbatch \
+  --use_spot=true \
+  --run_aligner=true \
+  --reference=s3://my-bucket/reference/hg38.fa
+
+# Run basecalling + alignment + merge with sambamba
+# Note: sambamba requires sorted BAM input (dorado aligner -o produces sorted output)
+nextflow run main.nf -profile awsbatch \
+  --use_spot=true \
+  --run_aligner=true \
+  --reference=s3://my-bucket/reference/hg38.fa \
+  --merge_tool=sambamba
+
+# Use g7e instances for higher throughput (~2x g6e)
+nextflow run main.nf -profile awsbatch \
+  --gpu_instance_type=g7 \
+  --use_spot=true \
+  --run_aligner=true \
+  --reference=s3://my-bucket/reference/hg38.mmi
+```
+
 ## Throughput Configuration & Cost Estimation
 
 Basecalling throughput and compute cost estimates based on analysing flow cell PAW79146 of the [ONT Genome
@@ -365,8 +420,13 @@ include instance time consumed for data staging and unstaging.
 | g4dn.xlarge   |              6.28 x 10<sup>6</sup> |                                         182 |                    00:22:47 |                         33.15 |                        0.33 |                                 32.08 |
 | g5.xlarge     |              2.94 x 10<sup>7</sup> |                                          39 |                    00:21:47 |                         13.27 |                        0.13 |                                 12.84 |
 | g6e.xlarge    |              1.05 x 10<sup>8</sup> |                                          11 |                    00:28:47 |                          9.50 |                        0.10 |                                  9.20 |
+| g7e.2xlarge   |              2.10 x 10<sup>8</sup> |                                           6 |                   ~00:25:00 |                          TBD  |                         TBD |                                   TBD |
 | p4d.24xlarge  |              6.94 x 10<sup>8</sup> |                                           2 |                    00:19:55 |                         14.40 |                        0.14 |                                 13.94 |
 | p5.48xlarge   |              1.14 x 10<sup>9</sup> |                                           1 |                    00:29:16 |                         26.85 |                        0.27 |                                 25.98 |
+
+_Note: g7e.2xlarge throughput is preliminary (benchmarked with small test data). Full flowcell cost estimation pending.
+The g7e.2xlarge uses NVIDIA RTX PRO Server 6000 GPU (96GB VRAM) and demonstrates approximately 2x the throughput of
+g6e.xlarge. Use `scripts/estimate_gpu_costs.py` to generate current pricing with Spot discounts for your target region._
 
 ## Cleanup
 
@@ -479,6 +539,12 @@ AND DISCLAIMERS APPLY EXCEPT TO THE EXTENT PROHIBITED BY APPLICABLE LAW.
 * __Pod5 high performance file format for nanopore reads__,
  repository: https://github.com/nanoporetech/pod5-file-format,
  license: https://github.com/nanoporetech/pod5-file-format/blob/master/LICENSE.md - Mozilla Public License Version 2.0
+* __samtools__,
+ repository: https://github.com/samtools/samtools,
+ license: https://github.com/samtools/samtools/blob/develop/LICENSE - MIT License
+* __sambamba__,
+ repository: https://github.com/biod/sambamba,
+ license: https://github.com/biod/sambamba/blob/master/LICENSE - GNU General Public License v2
 
 ### General
 
