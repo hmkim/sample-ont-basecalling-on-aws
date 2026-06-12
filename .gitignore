@@ -30,3 +30,7 @@ cfn/*
 .vscode/settings.json
 .omc/
 PROGRESS_REPORT.md
+
+# email artifacts (do not commit)
+*.eml
+/email/
